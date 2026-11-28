@@ -100,7 +100,23 @@ body {
   background: radial-gradient(circle at var(--gx) var(--gy), rgb(255 255 255 / 0.34) 0%, rgb(255 255 255 / 0.06) 32%, rgb(255 255 255 / 0) 60%);
   mix-blend-mode: soft-light;
 }
+/* iPhone only: Safari needs one tap before it shares the gyroscope. */
+.gyro {
+  position: fixed; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  width: 44px; height: 44px; border-radius: 50%;
+  display: grid; place-items: center;
+  background: var(--paper); color: var(--accent);
+  border: 1px solid var(--paper-edge);
+  box-shadow: 0 4px 14px rgb(var(--shadow-rgb) / 0.25);
+  cursor: pointer; z-index: 5;
+  animation: nudge 2.4s ease-in-out infinite;
+}
+.gyro[hidden] { display: none; }
+.gyro:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+@keyframes nudge { 0%, 100% { transform: translateX(-50%) rotate(0deg); } 30% { transform: translateX(-50%) rotate(-14deg); } 60% { transform: translateX(-50%) rotate(14deg); } }
 @media (prefers-reduced-motion: reduce) {
+  .gyro { animation: none; }
   .card > canvas, .develop { transition-duration: 0.01s; }
 }
 </style>
@@ -114,6 +130,14 @@ body {
     <div class="gloss"></div>
     <canvas id="gl" class="developing"></canvas>
   </div>
+  <button type="button" class="gyro" id="gyro" aria-label="开启陀螺仪" hidden>
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <rect x="8" y="3" width="8" height="18" rx="2" fill="none"></rect>
+      <path d="M11 18h2" fill="none"></path>
+      <path d="M4.5 8.5a8 8 0 0 0 0 7" fill="none"></path>
+      <path d="M19.5 8.5a8 8 0 0 1 0 7" fill="none"></path>
+    </svg>
+  </button>
 </main>
 
 <script>
@@ -435,6 +459,53 @@ void main() {
     else return;
     e.preventDefault(); held = true;
   });
+
+  // ---- phone gyroscope: tilting the phone tilts the Polaroid ----
+  const gyroBtn = $("gyro");
+  const GYRO_GAIN = 0.8;      // card degrees per degree of phone tilt
+  const GYRO_RECENTER = 6000; // ms; the resting pose slowly follows how the phone is held
+  let gyro = null;
+  function screenAngle() {
+    const a = screen.orientation && typeof screen.orientation.angle === "number" ? screen.orientation.angle : (window.orientation || 0);
+    return ((a % 360) + 360) % 360;
+  }
+  function onOrient(e) {
+    if (e.beta == null || e.gamma == null) return;
+    const ang = screenAngle();
+    let x, y; // x: left/right tilt, y: forward/back tilt, in the screen's frame
+    if (ang === 90) { x = e.beta; y = -e.gamma; }
+    else if (ang === 270) { x = -e.beta; y = e.gamma; }
+    else if (ang === 180) { x = -e.gamma; y = -e.beta; }
+    else { x = e.gamma; y = e.beta; }
+    const now = performance.now();
+    if (!gyro) { gyro = { bx: x, by: y, t: now }; gyroBtn.hidden = true; }
+    const k = 1 - Math.exp(-Math.max(0, now - gyro.t) / GYRO_RECENTER);
+    gyro.t = now;
+    gyro.bx += (x - gyro.bx) * k; gyro.by += (y - gyro.by) * k;
+    if (drag) return;
+    tgt.a = clamp((x - gyro.bx) * GYRO_GAIN, MAX_TILT);
+    tgt.b = clamp(-(y - gyro.by) * GYRO_GAIN, MAX_TILT);
+    lastInput = now; held = false;
+  }
+  if (typeof DeviceOrientationEvent !== "undefined") {
+    const start = () => window.addEventListener("deviceorientation", onOrient);
+    if (typeof DeviceOrientationEvent.requestPermission !== "function") {
+      start(); // Android and others: no prompt needed on HTTPS
+    } else {
+      start(); // some browsers expose requestPermission yet already send events; those need no tap
+      let asked = false;
+      const ask = () => {
+        if (asked) return; asked = true;
+        DeviceOrientationEvent.requestPermission()
+          .then((s) => { if (s === "granted") start(); gyroBtn.hidden = true; })
+          .catch(() => { gyroBtn.hidden = true; });
+      };
+      if (matchMedia("(hover: none)").matches) gyroBtn.hidden = false;
+      gyroBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+      gyroBtn.addEventListener("click", ask);
+      stage.addEventListener("click", ask);
+    }
+  }
 
   resize();
   requestAnimationFrame(frame);
